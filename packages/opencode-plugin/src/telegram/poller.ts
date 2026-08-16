@@ -6,7 +6,12 @@ import type { SqliteStore } from "../store/sqlite"
 import { formatError } from "../utils/error"
 import { TelegramApiError, type TelegramPollingClientLike } from "./client"
 import type { TelegramInboundMediaStore } from "./media"
-import { buildTelegramAllowlist, normalizeTelegramUpdate, type TelegramNormalizedCallbackQuery } from "./normalize"
+import {
+    buildTelegramAllowlist,
+    normalizeTelegramUpdate,
+    type TelegramNormalizedCallbackQuery,
+    type TelegramNormalizedInboundMessage,
+} from "./normalize"
 import {
     recordTelegramChatType,
     recordTelegramPollCompleted,
@@ -19,6 +24,7 @@ import {
 const POLL_TIMEOUT_FLOOR_MS = 15_000
 const POLL_TIMEOUT_GRACE_MS = 10_000
 const POLL_STALL_GRACE_MS = 5_000
+const POLLER_RESTART_DELAY_MS = 5_000
 
 type PollerTiming = {
     timeoutFloorMs: number
@@ -43,6 +49,7 @@ export class TelegramPollingService {
         private readonly mailboxRouter: MailboxRouterLike,
         private readonly mediaStore: TelegramInboundMediaStoreLike,
         private readonly callbackHandlers: TelegramCallbackRuntimeLike[],
+        private readonly messageHandlers: TelegramMessageHandlerLike[] = [],
         timing?: Partial<PollerTiming>,
     ) {
         this.allowlist = buildTelegramAllowlist(config)
@@ -59,9 +66,24 @@ export class TelegramPollingService {
         }
 
         this.running = true
-        void this.runLoop().finally(() => {
-            this.running = false
-        })
+        void this.runLoop()
+            .catch((error) => {
+                this.logger.log("error", `telegram poller loop exited unexpectedly: ${formatPollerError(error)}`)
+                this.running = false
+                this.scheduleRestart()
+            })
+            .finally(() => {
+                this.running = false
+            })
+    }
+
+    private scheduleRestart(): void {
+        const delayMs = POLLER_RESTART_DELAY_MS
+        setTimeout(() => {
+            if (!this.running) {
+                this.start()
+            }
+        }, delayMs)
     }
 
     isRunning(): boolean {
@@ -86,7 +108,6 @@ export class TelegramPollingService {
 
         for (;;) {
             const pollStartedAtMs = Date.now()
-            recordTelegramPollStarted(this.store, pollStartedAtMs)
 
             const controller = new AbortController()
             const timeoutHandle = setTimeout(() => {
@@ -95,6 +116,7 @@ export class TelegramPollingService {
             this.inFlightStartedAtMs = pollStartedAtMs
 
             try {
+                recordTelegramPollStarted(this.store, pollStartedAtMs)
                 const updates = await this.client.getUpdates(offset, this.config.pollTimeoutSeconds, controller.signal)
                 const recordedAtMs = Date.now()
                 recordTelegramPollCompleted(this.store, recordedAtMs)
@@ -133,6 +155,20 @@ export class TelegramPollingService {
                         continue
                     }
 
+                    if (normalized.kind === "message") {
+                        let handled = false
+                        for (const handler of this.messageHandlers) {
+                            if (await handler.handleInboundMessage(normalized.message)) {
+                                handled = true
+                                break
+                            }
+                        }
+                        if (handled) {
+                            offset = this.advanceOffset(nextOffset)
+                            continue
+                        }
+                    }
+
                     recordTelegramChatType(
                         this.store,
                         normalized.message.deliveryTarget.target,
@@ -154,15 +190,20 @@ export class TelegramPollingService {
                 this.consecutiveFailures = 0
                 retryDelayMs = 1_000
             } catch (error) {
-                const recordedAtMs = Date.now()
-                recordTelegramPollCompleted(this.store, recordedAtMs)
                 const pollError = classifyTelegramPollError(error, this.requestTimeoutMs())
-                this.consecutiveFailures += 1
 
-                if (pollError.kind === "timeout") {
-                    recordTelegramPollTimeout(this.store, pollError.message, recordedAtMs)
-                } else {
-                    recordTelegramPollFailure(this.store, pollError.message, recordedAtMs)
+                try {
+                    const recordedAtMs = Date.now()
+                    recordTelegramPollCompleted(this.store, recordedAtMs)
+                    this.consecutiveFailures += 1
+
+                    if (pollError.kind === "timeout") {
+                        recordTelegramPollTimeout(this.store, pollError.message, recordedAtMs)
+                    } else {
+                        recordTelegramPollFailure(this.store, pollError.message, recordedAtMs)
+                    }
+                } catch (_) {
+                    // never let a state-write failure kill the poll loop
                 }
 
                 if (isPermanentTelegramFailure(error)) {
@@ -194,6 +235,9 @@ type TelegramInboundMediaStoreLike = Pick<TelegramInboundMediaStore, "materializ
 type TelegramCallbackRuntimeLike = {
     handleTelegramCallbackQuery(query: TelegramNormalizedCallbackQuery): Promise<boolean>
 }
+type TelegramMessageHandlerLike = {
+    handleInboundMessage(message: TelegramNormalizedInboundMessage): Promise<boolean>
+}
 
 function isPermanentTelegramFailure(error: unknown): boolean {
     return error instanceof TelegramApiError && !error.retryable
@@ -201,6 +245,10 @@ function isPermanentTelegramFailure(error: unknown): boolean {
 
 function formatTelegramPollerError(error: unknown): string {
     return `telegram poller failure: ${formatError(error)}`
+}
+
+function formatPollerError(error: unknown): string {
+    return formatError(error)
 }
 
 function classifyTelegramPollError(

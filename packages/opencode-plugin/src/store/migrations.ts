@@ -5,6 +5,7 @@ const LATEST_SCHEMA_VERSION = 21
 export function migrateGatewayDatabase(db: SqliteDatabaseLike): void {
     db.exec("PRAGMA journal_mode = WAL;")
     db.exec("PRAGMA foreign_keys = ON;")
+    db.exec("PRAGMA busy_timeout = 30000;")
 
     let currentVersion = readUserVersion(db)
     if (currentVersion > LATEST_SCHEMA_VERSION) {
