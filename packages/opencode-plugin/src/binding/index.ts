@@ -34,6 +34,7 @@ export type {
 } from "./gateway"
 export type {
     BindingOpencodeCommand,
+    BindingOpencodeCommandModel,
     BindingOpencodeCommandPart,
     BindingOpencodeCommandResult,
     BindingOpencodeDriverStep,

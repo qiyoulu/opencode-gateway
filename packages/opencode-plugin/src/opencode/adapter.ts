@@ -29,10 +29,27 @@ type RawSessionRecord = {
     id: string
     title?: string
     parentID?: string
+    model?: {
+        id?: string
+        providerID?: string
+        variant?: string
+    }
     time?: {
         created?: number
         updated?: number
     }
+}
+
+type ProviderRecord = {
+    id: string
+    name?: string
+    models: Record<
+        string,
+        {
+            name?: string
+            hidden?: boolean
+        }
+    >
 }
 
 type AgentRecord = {
@@ -56,8 +73,21 @@ export type OpencodeSessionRecord = {
     id: string
     title: string
     parentId: string | null
+    model: OpencodeSessionModelRecord | null
     createdAtMs: number
     updatedAtMs: number
+}
+
+export type OpencodeSessionModelRecord = {
+    providerID: string
+    modelID: string
+}
+
+export type OpencodeModelRecord = {
+    providerID: string
+    modelID: string
+    name: string | null
+    title: string
 }
 
 export type OpencodeSessionMessageRecord = {
@@ -136,6 +166,64 @@ export class OpencodeSdkAdapter {
         })
 
         return unwrapData<AgentRecord[]>(agents)
+    }
+
+    async getDefaultModel(): Promise<OpencodeModelRecord | null> {
+        const response = await this.client.config.get({
+            query: {
+                directory: this.directory,
+            },
+            responseStyle: "data",
+            throwOnError: true,
+            signal: AbortSignal.timeout(DEFAULT_SDK_REQUEST_TIMEOUT_MS),
+        })
+
+        const model = unwrapData<{ model?: string }>(response).model
+        if (typeof model !== "string") {
+            return null
+        }
+
+        const normalized = parseModelRefString(model)
+        if (normalized === null) {
+            return null
+        }
+
+        return {
+            providerID: normalized.providerID,
+            modelID: normalized.modelID,
+            name: null,
+            title: model,
+        }
+    }
+
+    async listAvailableModels(): Promise<OpencodeModelRecord[]> {
+        const response = await this.client.config.providers({
+            query: {
+                directory: this.directory,
+            },
+            responseStyle: "data",
+            throwOnError: true,
+            signal: AbortSignal.timeout(DEFAULT_SDK_REQUEST_TIMEOUT_MS),
+        })
+
+        const providers = unwrapData<{ providers: ProviderRecord[] }>(response).providers
+        const records: OpencodeModelRecord[] = []
+        for (const provider of providers) {
+            for (const [modelID, model] of Object.entries(provider.models)) {
+                if (model.hidden === true) {
+                    continue
+                }
+
+                records.push({
+                    providerID: provider.id,
+                    modelID,
+                    name: model.name ?? null,
+                    title: model.name ?? `${provider.id}/${modelID}`,
+                })
+            }
+        }
+
+        return records
     }
 
     async listSessions(): Promise<OpencodeSessionRecord[]> {
@@ -332,6 +420,7 @@ export class OpencodeSdkAdapter {
             body: {
                 messageID: command.messageId,
                 agent: command.agent,
+                model: command.model,
                 noReply: true,
                 parts: command.parts.map(toSessionPromptPart),
             },
@@ -355,6 +444,7 @@ export class OpencodeSdkAdapter {
             body: {
                 messageID: command.messageId,
                 agent: command.agent,
+                model: command.model,
                 parts: command.parts.map(toSessionPromptPart),
             },
             throwOnError: true,
@@ -639,10 +729,41 @@ function toSessionRecord(record: RawSessionRecord): OpencodeSessionRecord[] {
             id: record.id,
             title,
             parentId: typeof record.parentID === "string" ? record.parentID : null,
+            model: toSessionModelRecord(record.model),
             createdAtMs,
             updatedAtMs,
         },
     ]
+}
+
+function parseModelRefString(value: string): { providerID: string; modelID: string } | null {
+    const separatorIndex = value.indexOf("/")
+    if (separatorIndex <= 0 || separatorIndex === value.length - 1) {
+        return null
+    }
+
+    const providerID = value.slice(0, separatorIndex).trim()
+    const modelID = value.slice(separatorIndex + 1).trim()
+    if (providerID.length === 0 || modelID.length === 0) {
+        return null
+    }
+
+    return { providerID, modelID }
+}
+
+function toSessionModelRecord(model: RawSessionRecord["model"]): OpencodeSessionModelRecord | null {
+    if (typeof model?.providerID !== "string" || typeof model?.id !== "string") {
+        return null
+    }
+
+    if (model.providerID.length === 0 || model.id.length === 0) {
+        return null
+    }
+
+    return {
+        providerID: model.providerID,
+        modelID: model.id,
+    }
 }
 
 function toSessionMessageRecord(message: MessageResponse): OpencodeSessionMessageRecord[] {

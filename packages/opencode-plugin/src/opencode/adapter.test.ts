@@ -62,6 +62,7 @@ test("OpencodeSdkAdapter lists sessions with normalized metadata", async () => {
             id: "ses_1",
             title: "Gateway telegram:42",
             parentId: "ses_root",
+            model: null,
             createdAtMs: 10,
             updatedAtMs: 20,
         },

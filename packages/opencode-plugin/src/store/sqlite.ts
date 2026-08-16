@@ -193,6 +193,21 @@ export type GatewaySessionCatalogRecord = {
     isCurrentBinding: boolean
 }
 
+export type TelegramModelPickerModel = {
+    ref: {
+        providerID: string
+        modelID: string
+    }
+    title: string
+}
+
+export type TelegramModelPickerRecord = {
+    pickerId: string
+    conversationKey: string
+    models: TelegramModelPickerModel[]
+    createdAtMs: number
+}
+
 export type CompleteMailboxJobExecutionInput = {
     jobId: number
     sessionId: string
@@ -511,6 +526,50 @@ export class SqliteStore {
 
     putConversationAgentOverride(conversationKey: string, agent: string, recordedAtMs: number): void {
         this.putStateValue(conversationAgentStateKey(conversationKey), agent, recordedAtMs)
+    }
+
+    getConversationModelOverride(conversationKey: string): string | null {
+        return this.getStateValue(conversationModelStateKey(conversationKey))
+    }
+
+    putConversationModelOverride(conversationKey: string, model: string, recordedAtMs: number): void {
+        this.putStateValue(conversationModelStateKey(conversationKey), model, recordedAtMs)
+    }
+
+    getTelegramModelPicker(pickerId: string): TelegramModelPickerRecord | null {
+        const value = this.getStateValue(telegramModelPickerStateKey(pickerId))
+        if (value === null) {
+            return null
+        }
+
+        try {
+            const parsed = JSON.parse(value) as unknown
+            if (!isTelegramModelPickerRecord(parsed)) {
+                return null
+            }
+
+            return parsed
+        } catch {
+            return null
+        }
+    }
+
+    putTelegramModelPicker(input: {
+        pickerId: string
+        conversationKey: string
+        models: TelegramModelPickerModel[]
+        createdAtMs: number
+    }): void {
+        this.putStateValue(
+            telegramModelPickerStateKey(input.pickerId),
+            JSON.stringify({
+                pickerId: input.pickerId,
+                conversationKey: input.conversationKey,
+                models: input.models,
+                createdAtMs: input.createdAtMs,
+            }),
+            input.createdAtMs,
+        )
     }
 
     appendJournal(entry: RuntimeJournalEntry): void {
@@ -2483,6 +2542,14 @@ function conversationAgentStateKey(conversationKey: string): string {
     return `conversation.agent:${conversationKey}`
 }
 
+function conversationModelStateKey(conversationKey: string): string {
+    return `conversation.model:${conversationKey}`
+}
+
+function telegramModelPickerStateKey(pickerId: string): string {
+    return `telegram.model_picker:${pickerId}`
+}
+
 type CronJobRow = {
     id: string
     schedule: string
@@ -3251,6 +3318,33 @@ function mapGatewaySessionCatalogRow(row: GatewaySessionCatalogRow): GatewaySess
         lastTrackedAtMs: row.last_tracked_at_ms,
         isCurrentBinding: row.is_current_binding === 1,
     }
+}
+
+function isTelegramModelPickerRecord(value: unknown): value is TelegramModelPickerRecord {
+    if (typeof value !== "object" || value === null) {
+        return false
+    }
+
+    const candidate = value as Record<string, unknown>
+    if (
+        typeof candidate.pickerId !== "string" ||
+        typeof candidate.conversationKey !== "string" ||
+        typeof candidate.createdAtMs !== "number" ||
+        !Array.isArray(candidate.models)
+    ) {
+        return false
+    }
+
+    return candidate.models.every(
+        (model): model is TelegramModelPickerModel =>
+            typeof model === "object" &&
+            model !== null &&
+            typeof model.title === "string" &&
+            typeof model.ref === "object" &&
+            model.ref !== null &&
+            typeof (model.ref as Record<string, unknown>).providerID === "string" &&
+            typeof (model.ref as Record<string, unknown>).modelID === "string",
+    )
 }
 
 function mapPendingInteractionRow(row: PendingInteractionRow): PendingInteractionRecord {

@@ -48,6 +48,7 @@ export type BindingOpencodeCommand =
           sessionId: string
           messageId: string
           agent?: string
+          model?: BindingOpencodeCommandModel
           parts: BindingOpencodeCommandPart[]
       }
     | {
@@ -55,6 +56,7 @@ export type BindingOpencodeCommand =
           sessionId: string
           messageId: string
           agent?: string
+          model?: BindingOpencodeCommandModel
           parts: BindingOpencodeCommandPart[]
       }
     | {
@@ -135,6 +137,11 @@ export type BindingOpencodeCommandPart =
           fileName: string | null
           localPath: string
       }
+
+export type BindingOpencodeCommandModel = {
+    providerID: string
+    modelID: string
+}
 
 export type BindingOpencodeDriverStep =
     | {

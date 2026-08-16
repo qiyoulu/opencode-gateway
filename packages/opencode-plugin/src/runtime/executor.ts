@@ -7,6 +7,7 @@ import type {
     BindingInboundMessage,
     BindingLoggerHost,
     BindingOpencodeCommand,
+    BindingOpencodeCommandModel,
     BindingOpencodeCommandResult,
     BindingPreparedExecution,
     BindingPromptPart,
@@ -17,6 +18,7 @@ import type { GatewayTextDelivery, TargetTextDeliverySession, TextDeliverySessio
 import type { OpencodeSdkAdapter } from "../opencode/adapter"
 import type { OpencodeEventHub } from "../opencode/events"
 import type { GatewaySessionAgentRuntime } from "../session/agent"
+import type { GatewaySessionModelRuntime } from "../session/model"
 import type {
     MailboxEntryRecord,
     MailboxJobRecord,
@@ -68,6 +70,7 @@ export class GatewayExecutor {
         private readonly toolActivity: GatewayToolActivityRuntime | null = null,
         private readonly activeExecutions: ActiveExecutionRegistry = new ActiveExecutionRegistry(),
         private readonly sessionAgents: Pick<GatewaySessionAgentRuntime, "resolveEffectivePrimaryAgent"> | null = null,
+        private readonly sessionModels: Pick<GatewaySessionModelRuntime, "resolveEffectiveModel"> | null = null,
         private readonly restart: GatewayRestartRuntimeLike | null = null,
     ) {}
 
@@ -702,6 +705,7 @@ export class GatewayExecutor {
     ): Promise<PromptExecutionResult> {
         const conversationKey = entries[0].prepared.conversationKey
         const agent = await this.resolveConversationAgent(conversationKey)
+        const model = await this.resolveConversationModel(conversationKey)
 
         return await runOpencodeDriver({
             module: this.module,
@@ -714,7 +718,8 @@ export class GatewayExecutor {
                 promptKey: createPromptKey(entry, recordedAtMs, index),
                 parts: entry.prepared.promptParts,
             })),
-            prepareCommand: async (command) => injectAgentIntoPromptCommand(command, agent),
+            prepareCommand: async (command) =>
+                injectAgentIntoPromptCommand(injectModelIntoPromptCommand(command, model), agent),
             onSessionAvailable: async (sessionId) => {
                 this.activeExecutions.updateSession(activeHandle, sessionId)
                 this.store.replaceSessionReplyTargets({
@@ -747,6 +752,24 @@ export class GatewayExecutor {
             this.logger.log(
                 "warn",
                 `failed to resolve route-scoped agent for ${conversationKey}: ${extractErrorMessage(error)}`,
+            )
+            return null
+        }
+    }
+
+    private async resolveConversationModel(
+        conversationKey: string,
+    ): Promise<BindingOpencodeCommandModel | null> {
+        if (this.sessionModels === null) {
+            return null
+        }
+
+        try {
+            return await this.sessionModels.resolveEffectiveModel(conversationKey)
+        } catch (error) {
+            this.logger.log(
+                "warn",
+                `failed to resolve route-scoped model for ${conversationKey}: ${extractErrorMessage(error)}`,
             )
             return null
         }
@@ -918,6 +941,26 @@ function injectAgentIntoPromptCommand(command: BindingOpencodeCommand, agent: st
             return {
                 ...command,
                 agent,
+            }
+        default:
+            return command
+    }
+}
+
+function injectModelIntoPromptCommand(
+    command: BindingOpencodeCommand,
+    model: BindingOpencodeCommandModel | null,
+): BindingOpencodeCommand {
+    if (model === null) {
+        return command
+    }
+
+    switch (command.kind) {
+        case "appendPrompt":
+        case "sendPromptAsync":
+            return {
+                ...command,
+                model,
             }
         default:
             return command

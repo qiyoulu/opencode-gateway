@@ -28,6 +28,7 @@ import { GatewayToolActivityRuntime } from "./runtime/tool-activity"
 import { GatewaySessionAgentRuntime } from "./session/agent"
 import { GatewaySessionContext } from "./session/context"
 import { resolveConversationKeyForTarget } from "./session/conversation-key"
+import { GatewaySessionModelRuntime } from "./session/model"
 import { GatewaySessionSearchRuntime } from "./session/search"
 import { ChannelSessionSwitcher } from "./session/switcher"
 import { GatewaySystemPromptBuilder } from "./session/system-prompt"
@@ -38,6 +39,7 @@ import { GatewayTelegramCompactionRuntime } from "./telegram/compaction"
 import { TelegramInboundMediaStore } from "./telegram/media"
 import { TelegramPollingService } from "./telegram/poller"
 import { GatewayTelegramRuntime } from "./telegram/runtime"
+import { TelegramModelCommandRuntime } from "./telegram/model-command"
 import { TelegramToolToggleRuntime } from "./telegram/tool-toggle"
 import { ensureGatewayWorkspaceScaffold } from "./workspace/scaffold"
 
@@ -143,6 +145,7 @@ export async function createGatewayRuntime(
             const activeExecutions = new ActiveExecutionRegistry()
             const opencode = new OpencodeSdkAdapter(input.client, config.workspaceDirPath)
             const sessionAgents = new GatewaySessionAgentRuntime(opencode, sessionContext, store)
+            const sessionModels = new GatewaySessionModelRuntime(opencode, sessionContext, store)
             const sessionSearch = new GatewaySessionSearchRuntime(store, opencode)
             const interactionClient = createInteractionClient(input.client, input.serverUrl, config.workspaceDirPath)
             const compactionReactions = new GatewayTelegramCompactionRuntime(
@@ -191,6 +194,21 @@ export async function createGatewayRuntime(
                 store,
                 config.telegram.enabled ? config.telegram.ux.toolCallView : "off",
             )
+            const modelCommand =
+                config.telegram.enabled && telegramClient !== null
+                    ? new TelegramModelCommandRuntime(
+                          telegramClient,
+                          store,
+                          config.telegram,
+                          sessionModels,
+                          (message) =>
+                              resolveConversationKeyForTarget(
+                                  message.deliveryTarget,
+                                  mailboxRouter,
+                                  module,
+                              ),
+                      )
+                    : null
             const executor = new GatewayExecutor(
                 module,
                 store,
@@ -203,6 +221,7 @@ export async function createGatewayRuntime(
                 toolActivity,
                 activeExecutions,
                 sessionAgents,
+                sessionModels,
                 restart,
             )
             let notifyMailboxStateChanged = (): void => {}
@@ -250,7 +269,7 @@ export async function createGatewayRuntime(
                 logger,
             )
             const telegramPolling =
-                config.telegram.enabled && telegramClient !== null && telegramMediaStore !== null
+                config.telegram.enabled && telegramClient !== null && telegramMediaStore !== null && modelCommand !== null
                     ? new TelegramPollingService(
                           telegramClient,
                           mailbox,
@@ -259,7 +278,8 @@ export async function createGatewayRuntime(
                           config.telegram,
                           mailboxRouter,
                           telegramMediaStore,
-                          [toolToggle, interactions],
+                          [modelCommand, toolToggle, interactions],
+                          [modelCommand],
                       )
                     : null
             const telegram = new GatewayTelegramRuntime(
